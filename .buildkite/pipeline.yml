@@ -8,6 +8,7 @@ env:
   DO_NOT_TRACK: "1"
   GO_VERSION: "1.27.0"
   NODE_VERSION: "26.14.0"
+  PNPM_VERSION: "12.16.1"
   GOLANGCI_VERSION: "v2.14.0"
 
 steps:

@@ -10,10 +10,17 @@ if [ "$(node -v 2>/dev/null)" != "v${NODE_VERSION}" ]; then
   tar -xzf /tmp/node.tar.gz -C /tmp/node --strip-components=1
 fi
 export PATH="/tmp/node/bin:${PATH}"
-export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 # Skip heavy browser/binary downloads on install (mirrors .github/actions/setup-frontend).
 export CYPRESS_INSTALL_BINARY=0
 export PUPPETEER_SKIP_DOWNLOAD=true
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-corepack enable
+# Install pnpm at the pinned version directly via npm. corepack is avoided: the
+# version bundled with this Node ships signing keys too old to verify pnpm's
+# registry signature ("Cannot find matching keyid").
+PNPM_VERSION="${PNPM_VERSION:-12.16.1}"
+if [ "$(pnpm --version 2>/dev/null)" != "${PNPM_VERSION}" ]; then
+  echo "--- :pnpm: Installing pnpm ${PNPM_VERSION}"
+  npm install -g "pnpm@${PNPM_VERSION}"
+fi
 node -v
+pnpm --version
