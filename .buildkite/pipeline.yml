@@ -1,0 +1,162 @@
+# Vikunja CI on Buildkite.
+# Ranks 1-3 of the project's existing pull-request checks (from
+# .github/workflows/test.yml): code-only tests, builds/typecheck, and
+# lint/format. One check per step so they run in parallel; each step installs
+# the versions the project pins (Go 1.27.0, Node 26.14.0, pnpm 12.16.1,
+# golangci-lint v2.14.0) because the hosted agents don't ship them.
+env:
+  DO_NOT_TRACK: "1"
+  GO_VERSION: "1.27.0"
+  NODE_VERSION: "26.14.0"
+  GOLANGCI_VERSION: "v2.14.0"
+
+steps:
+  # ---- Rank 2: build / typecheck ----
+  - label: ":golang: api-build"
+    key: api-build
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-go.sh
+      mkdir -p frontend/dist && touch frontend/dist/index.html
+      go tool mage build
+
+  - label: ":vite: frontend-build"
+    key: frontend-build
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-node.sh
+      cd frontend
+      pnpm install --frozen-lockfile --prefer-offline
+      pnpm build
+
+  - label: ":typescript: frontend-typecheck"
+    key: frontend-typecheck
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-node.sh
+      cd frontend
+      pnpm install --frozen-lockfile --prefer-offline
+      pnpm typecheck
+
+  # ---- Rank 1: tests that need nothing but the code ----
+  - label: ":golang: test:caldav"
+    key: test-caldav
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-go.sh
+      mkdir -p frontend/dist && touch frontend/dist/index.html
+      go tool mage test:caldav
+
+  - label: ":golang: test:race"
+    key: test-race
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-go.sh
+      mkdir -p frontend/dist && touch frontend/dist/index.html
+      go tool mage test:race
+
+  - label: ":golang: test:e2e-api"
+    key: test-e2e-api
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-go.sh
+      mkdir -p frontend/dist && touch frontend/dist/index.html
+      go tool mage test:e2e-api
+
+  - label: ":golang: veans-test"
+    key: veans-test
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-go.sh
+      go install github.com/magefile/mage@v1.17.2
+      cd veans
+      mage test
+
+  - label: ":vitest: frontend-unit"
+    key: frontend-unit
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-node.sh
+      cd frontend
+      pnpm install --frozen-lockfile --prefer-offline
+      pnpm test:unit
+
+  # ---- Rank 3: lint / format ----
+  - label: ":golangci-lint: api-lint"
+    key: api-lint
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-go.sh
+      source .buildkite/install-golangci.sh
+      mkdir -p frontend/dist && touch frontend/dist/index.html
+      golangci-lint run
+
+  - label: ":golangci-lint: api-lint-budget"
+    key: api-lint-budget
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-go.sh
+      source .buildkite/install-golangci.sh
+      git fetch -q origin main:refs/remotes/origin/main || git fetch -q origin main
+      mkdir -p frontend/dist && touch frontend/dist/index.html
+      golangci-lint run -c .golangci.budget.yml
+
+  - label: ":golangci-lint: veans-lint"
+    key: veans-lint
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-go.sh
+      source .buildkite/install-golangci.sh
+      cd veans
+      golangci-lint run
+
+  - label: ":eslint: frontend-lint"
+    key: frontend-lint
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-node.sh
+      cd frontend
+      pnpm install --frozen-lockfile --prefer-offline
+      pnpm lint
+
+  - label: ":stylelint: frontend-stylelint"
+    key: frontend-stylelint
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-node.sh
+      cd frontend
+      pnpm install --frozen-lockfile --prefer-offline
+      pnpm lint:styles
+
+  - label: ":memo: check:translations"
+    key: check-translations
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-go.sh
+      go tool mage check:translations
+
+  - label: ":golang: check:frontend-client"
+    key: check-frontend-client
+    agents: { queue: linux-large }
+    command: |
+      set -euo pipefail
+      source .buildkite/setup-go.sh
+      source .buildkite/setup-node.sh
+      cd frontend
+      pnpm install --frozen-lockfile --prefer-offline
+      cd ..
+      go tool mage check:frontend-client
