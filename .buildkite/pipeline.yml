@@ -1,0 +1,480 @@
+# Buildkite CI for Vikunja.
+#
+# Mirrors the ranks 1-3 checks the project runs in .github/workflows/test.yml
+# (unit/code-only tests, build + type check, lint/format). Each GitHub Actions
+# job becomes one Buildkite step, pinned to the versions the project declares
+# (go.mod, mise.toml, frontend/.nvmrc, frontend/package.json, the setup actions).
+#
+# The hosted Linux agents are Ubuntu 22.04 running as root with Docker, but
+# without Go/pnpm and with the wrong Node, so every step runs inside an official
+# image pinned to the project's versions. Buildkite upload interpolation is off
+# (see the pipeline's upload step), so $PWD and friends expand at runtime.
+
+env:
+  DO_NOT_TRACK: "1"
+  GO_IMG: "golang:1.27-bookworm"
+  NODE_IMG: "node:26.14.0-bookworm"
+  GOLANGCI_VERSION: "v2.14.0"
+  MAGE_VERSION: "v1.17.2"
+  NODE_VERSION: "26.14.0"
+  PNPM_VERSION: "12.16.1"
+
+steps:
+  # ---------------------------------------------------------------- rank 2: build
+  - label: ":go: api-build"
+    key: api-build
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 30
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage build
+          ls -l ./vikunja
+        '
+
+  - label: ":vite: frontend-build"
+    key: frontend-build
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 25
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src/frontend \
+        -e CI=true -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+        "$NODE_IMG" \
+        bash -euo pipefail -c '
+          npm install -g pnpm@'"$PNPM_VERSION"'
+          pnpm install --frozen-lockfile --store-dir /src/.pnpm-store
+          pnpm build
+        '
+
+  # ---------------------------------------------------------------- rank 1: tests
+  - label: ":go: test-api-feature (sqlite-mem)"
+    key: test-api-feature
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 45
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        -e VIKUNJA_TESTS_USE_CONFIG=0 \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:feature
+        '
+
+  - label: ":go: test-api-web (sqlite-mem)"
+    key: test-api-web
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 45
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        -e VIKUNJA_TESTS_USE_CONFIG=0 \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:web
+        '
+
+  - label: ":go: test-caldav"
+    key: test-caldav
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 30
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:caldav
+        '
+
+  - label: ":go: test-e2e-api"
+    key: test-e2e-api
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 30
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:e2e-api
+        '
+
+  - label: ":go: test-api-race"
+    key: test-api-race
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 45
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:race
+        '
+
+  - label: ":go: veans-test"
+    key: veans-test
+    agents: { queue: linux-small }
+    timeout_in_minutes: 25
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src/veans \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          go install github.com/magefile/mage@'"$MAGE_VERSION"'
+          mage test
+        '
+
+  - label: ":vitest: test-frontend-unit"
+    key: test-frontend-unit
+    agents: { queue: linux-small }
+    timeout_in_minutes: 20
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src/frontend \
+        -e CI=true -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+        "$NODE_IMG" \
+        bash -euo pipefail -c '
+          npm install -g pnpm@'"$PNPM_VERSION"'
+          pnpm install --frozen-lockfile --store-dir /src/.pnpm-store
+          pnpm test:unit
+        '
+
+  # ----------------------------------------------------------- rank 2: type check
+  - label: ":typescript: frontend-typecheck"
+    key: frontend-typecheck
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 20
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src/frontend \
+        -e CI=true -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+        "$NODE_IMG" \
+        bash -euo pipefail -c '
+          npm install -g pnpm@'"$PNPM_VERSION"'
+          pnpm install --frozen-lockfile --store-dir /src/.pnpm-store
+          pnpm typecheck
+        '
+
+  # ----------------------------------------------------------------- rank 3: lint
+  - label: ":golangci-lint: api-lint"
+    key: api-lint
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 25
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@'"$GOLANGCI_VERSION"'
+          golangci-lint run
+        '
+
+  - label: ":golangci-lint: api-lint-budget"
+    key: api-lint-budget
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 25
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@'"$GOLANGCI_VERSION"'
+          golangci-lint run -c .golangci.budget.yml
+        '
+
+  - label: ":golangci-lint: veans-lint"
+    key: veans-lint
+    agents: { queue: linux-small }
+    timeout_in_minutes: 25
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src/veans \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@'"$GOLANGCI_VERSION"'
+          golangci-lint run
+        '
+
+  - label: ":memo: check-translations"
+    key: check-translations
+    agents: { queue: linux-small }
+    timeout_in_minutes: 15
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          go tool mage check:translations
+        '
+
+  - label: ":go::vite: check-frontend-client"
+    key: check-frontend-client
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 30
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e CI=true -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          curl -fsSL https://nodejs.org/dist/v'"$NODE_VERSION"'/node-v'"$NODE_VERSION"'-linux-x64.tar.gz -o /tmp/node.tar.gz
+          tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1
+          npm install -g pnpm@'"$PNPM_VERSION"'
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          (cd frontend && pnpm install --frozen-lockfile --store-dir /src/.pnpm-store)
+          go tool mage check:frontend-client
+        '
+
+  - label: ":eslint: frontend-lint"
+    key: frontend-lint
+    agents: { queue: linux-small }
+    timeout_in_minutes: 20
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src/frontend \
+        -e CI=true -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+        "$NODE_IMG" \
+        bash -euo pipefail -c '
+          npm install -g pnpm@'"$PNPM_VERSION"'
+          pnpm install --frozen-lockfile --store-dir /src/.pnpm-store
+          pnpm lint
+        '
+
+  - label: ":stylelint: frontend-stylelint"
+    key: frontend-stylelint
+    agents: { queue: linux-small }
+    timeout_in_minutes: 20
+    command: |
+      docker run --rm \
+        -v "$PWD":/src -w /src/frontend \
+        -e CI=true -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+        "$NODE_IMG" \
+        bash -euo pipefail -c '
+          npm install -g pnpm@'"$PNPM_VERSION"'
+          pnpm install --frozen-lockfile --store-dir /src/.pnpm-store
+          pnpm lint:styles
+        '
+
+  # ----------------------------------------------- rank 4: service-backed DB tests
+  # Mirror .github/workflows/test.yml's test-api matrix for the real databases
+  # (the sqlite-in-memory feature/web cases are the rank-1 steps above). Each
+  # starts its database in a sibling container on a per-job docker network and
+  # points the test container at it by name. LDAP is left disabled, matching the
+  # rank-1 runs which pass without it.
+  - label: ":postgres: test-api-postgres-feature"
+    key: test-api-postgres-feature
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 45
+    command: |
+      set -euo pipefail
+      net="vik-${BUILDKITE_JOB_ID:-pg-f}"
+      docker network create "$net" >/dev/null
+      cleanup() { docker rm -f db >/dev/null 2>&1 || true; docker network rm "$net" >/dev/null 2>&1 || true; }
+      trap cleanup EXIT
+      docker run -d --rm --name db --network "$net" \
+        -e POSTGRES_PASSWORD=vikunjatest -e POSTGRES_DB=vikunjatest postgres:18 >/dev/null
+      for i in $(seq 1 60); do docker exec db pg_isready -U postgres -d vikunjatest >/dev/null 2>&1 && break; sleep 2; done
+      docker exec db psql -U postgres -d vikunjatest -c "CREATE EXTENSION IF NOT EXISTS unaccent;"
+      docker run --rm --network "$net" -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        -e VIKUNJA_TESTS_USE_CONFIG=1 -e VIKUNJA_DATABASE_TYPE=postgres -e VIKUNJA_DATABASE_HOST=db \
+        -e VIKUNJA_DATABASE_USER=postgres -e VIKUNJA_DATABASE_PASSWORD=vikunjatest \
+        -e VIKUNJA_DATABASE_DATABASE=vikunjatest -e VIKUNJA_DATABASE_SSLMODE=disable \
+        -e VIKUNJA_SERVICE_PUBLICURL=http://127.0.0.1:3456 \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:feature
+        '
+
+  - label: ":postgres: test-api-postgres-web"
+    key: test-api-postgres-web
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 45
+    command: |
+      set -euo pipefail
+      net="vik-${BUILDKITE_JOB_ID:-pg-w}"
+      docker network create "$net" >/dev/null
+      cleanup() { docker rm -f db >/dev/null 2>&1 || true; docker network rm "$net" >/dev/null 2>&1 || true; }
+      trap cleanup EXIT
+      docker run -d --rm --name db --network "$net" \
+        -e POSTGRES_PASSWORD=vikunjatest -e POSTGRES_DB=vikunjatest postgres:18 >/dev/null
+      for i in $(seq 1 60); do docker exec db pg_isready -U postgres -d vikunjatest >/dev/null 2>&1 && break; sleep 2; done
+      docker exec db psql -U postgres -d vikunjatest -c "CREATE EXTENSION IF NOT EXISTS unaccent;"
+      docker run --rm --network "$net" -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        -e VIKUNJA_TESTS_USE_CONFIG=1 -e VIKUNJA_DATABASE_TYPE=postgres -e VIKUNJA_DATABASE_HOST=db \
+        -e VIKUNJA_DATABASE_USER=postgres -e VIKUNJA_DATABASE_PASSWORD=vikunjatest \
+        -e VIKUNJA_DATABASE_DATABASE=vikunjatest -e VIKUNJA_DATABASE_SSLMODE=disable \
+        -e VIKUNJA_SERVICE_PUBLICURL=http://127.0.0.1:3456 \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:web
+        '
+
+  - label: ":mysql: test-api-mysql-feature"
+    key: test-api-mysql-feature
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 45
+    command: |
+      set -euo pipefail
+      net="vik-${BUILDKITE_JOB_ID:-my-f}"
+      docker network create "$net" >/dev/null
+      cleanup() { docker rm -f db >/dev/null 2>&1 || true; docker network rm "$net" >/dev/null 2>&1 || true; }
+      trap cleanup EXIT
+      docker run -d --rm --name db --network "$net" \
+        -e MYSQL_ROOT_PASSWORD=vikunjatest -e MYSQL_DATABASE=vikunjatest mysql:8 >/dev/null
+      for i in $(seq 1 90); do docker exec db mysql -uroot -pvikunjatest -e "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
+      docker run --rm --network "$net" -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        -e VIKUNJA_TESTS_USE_CONFIG=1 -e VIKUNJA_DATABASE_TYPE=mysql -e VIKUNJA_DATABASE_HOST=db \
+        -e VIKUNJA_DATABASE_USER=root -e VIKUNJA_DATABASE_PASSWORD=vikunjatest \
+        -e VIKUNJA_DATABASE_DATABASE=vikunjatest -e VIKUNJA_DATABASE_SSLMODE=disable \
+        -e VIKUNJA_SERVICE_PUBLICURL=http://127.0.0.1:3456 \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:feature
+        '
+
+  - label: ":mysql: test-api-mysql-web"
+    key: test-api-mysql-web
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 45
+    command: |
+      set -euo pipefail
+      net="vik-${BUILDKITE_JOB_ID:-my-w}"
+      docker network create "$net" >/dev/null
+      cleanup() { docker rm -f db >/dev/null 2>&1 || true; docker network rm "$net" >/dev/null 2>&1 || true; }
+      trap cleanup EXIT
+      docker run -d --rm --name db --network "$net" \
+        -e MYSQL_ROOT_PASSWORD=vikunjatest -e MYSQL_DATABASE=vikunjatest mysql:8 >/dev/null
+      for i in $(seq 1 90); do docker exec db mysql -uroot -pvikunjatest -e "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
+      docker run --rm --network "$net" -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        -e VIKUNJA_TESTS_USE_CONFIG=1 -e VIKUNJA_DATABASE_TYPE=mysql -e VIKUNJA_DATABASE_HOST=db \
+        -e VIKUNJA_DATABASE_USER=root -e VIKUNJA_DATABASE_PASSWORD=vikunjatest \
+        -e VIKUNJA_DATABASE_DATABASE=vikunjatest -e VIKUNJA_DATABASE_SSLMODE=disable \
+        -e VIKUNJA_SERVICE_PUBLICURL=http://127.0.0.1:3456 \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:web
+        '
+
+  - label: ":mariadb: test-api-mariadb-feature"
+    key: test-api-mariadb-feature
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 45
+    command: |
+      set -euo pipefail
+      net="vik-${BUILDKITE_JOB_ID:-ma-f}"
+      docker network create "$net" >/dev/null
+      cleanup() { docker rm -f db >/dev/null 2>&1 || true; docker network rm "$net" >/dev/null 2>&1 || true; }
+      trap cleanup EXIT
+      docker run -d --rm --name db --network "$net" \
+        -e MYSQL_ROOT_PASSWORD=vikunjatest -e MYSQL_DATABASE=vikunjatest mariadb:12 >/dev/null
+      for i in $(seq 1 90); do docker exec db mariadb -uroot -pvikunjatest -e "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
+      docker run --rm --network "$net" -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        -e VIKUNJA_TESTS_USE_CONFIG=1 -e VIKUNJA_DATABASE_TYPE=mysql -e VIKUNJA_DATABASE_HOST=db \
+        -e VIKUNJA_DATABASE_USER=root -e VIKUNJA_DATABASE_PASSWORD=vikunjatest \
+        -e VIKUNJA_DATABASE_DATABASE=vikunjatest -e VIKUNJA_DATABASE_SSLMODE=disable \
+        -e VIKUNJA_SERVICE_PUBLICURL=http://127.0.0.1:3456 \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:feature
+        '
+
+  - label: ":mariadb: test-api-mariadb-web"
+    key: test-api-mariadb-web
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 45
+    command: |
+      set -euo pipefail
+      net="vik-${BUILDKITE_JOB_ID:-ma-w}"
+      docker network create "$net" >/dev/null
+      cleanup() { docker rm -f db >/dev/null 2>&1 || true; docker network rm "$net" >/dev/null 2>&1 || true; }
+      trap cleanup EXIT
+      docker run -d --rm --name db --network "$net" \
+        -e MYSQL_ROOT_PASSWORD=vikunjatest -e MYSQL_DATABASE=vikunjatest mariadb:12 >/dev/null
+      for i in $(seq 1 90); do docker exec db mariadb -uroot -pvikunjatest -e "SELECT 1" >/dev/null 2>&1 && break; sleep 2; done
+      docker run --rm --network "$net" -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        -e VIKUNJA_TESTS_USE_CONFIG=1 -e VIKUNJA_DATABASE_TYPE=mysql -e VIKUNJA_DATABASE_HOST=db \
+        -e VIKUNJA_DATABASE_USER=root -e VIKUNJA_DATABASE_PASSWORD=vikunjatest \
+        -e VIKUNJA_DATABASE_DATABASE=vikunjatest -e VIKUNJA_DATABASE_SSLMODE=disable \
+        -e VIKUNJA_SERVICE_PUBLICURL=http://127.0.0.1:3456 \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          go tool mage test:web
+        '
+
+  - label: ":minio: test-s3-integration"
+    key: test-s3-integration
+    agents: { queue: linux-medium }
+    timeout_in_minutes: 30
+    command: |
+      set -euo pipefail
+      net="vik-${BUILDKITE_JOB_ID:-s3}"
+      docker network create "$net" >/dev/null
+      cleanup() { docker rm -f minio >/dev/null 2>&1 || true; docker network rm "$net" >/dev/null 2>&1 || true; }
+      trap cleanup EXIT
+      docker run -d --rm --name minio --network "$net" \
+        -e MINIO_ROOT_USER=vikunja -e MINIO_ROOT_PASSWORD=vikunjatest \
+        -e MINIO_DEFAULT_BUCKETS=vikunja-test bitnamilegacy/minio:latest >/dev/null
+      docker run --rm --network "$net" -v "$PWD":/src -w /src \
+        -e DO_NOT_TRACK -e GOMODCACHE=/src/.cache/go-mod -e GOCACHE=/src/.cache/go-build \
+        -e VIKUNJA_TESTS_USE_CONFIG=1 -e VIKUNJA_DATABASE_TYPE=sqlite \
+        -e VIKUNJA_FILES_TYPE=s3 -e VIKUNJA_FILES_S3_ENDPOINT=http://minio:9000 \
+        -e VIKUNJA_FILES_S3_BUCKET=vikunja-test -e VIKUNJA_FILES_S3_REGION=us-east-1 \
+        -e VIKUNJA_FILES_S3_ACCESSKEY=vikunja -e VIKUNJA_FILES_S3_SECRETKEY=vikunjatest \
+        -e VIKUNJA_FILES_S3_USEPATHSTYLE=true -e VIKUNJA_SERVICE_PUBLICURL=http://127.0.0.1:3456 \
+        "$GO_IMG" \
+        bash -euo pipefail -c '
+          git config --global --add safe.directory /src
+          mkdir -p frontend/dist && touch frontend/dist/index.html
+          for i in $(seq 1 60); do curl -sf http://minio:9000/minio/health/live >/dev/null 2>&1 && break; sleep 2; done
+          go tool mage test:filter "TestFileStorageIntegration"
+        '
